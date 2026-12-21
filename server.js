@@ -10,59 +10,81 @@ const PORT = Number(process.env.PORT) || 10000;
 const HOST = "0.0.0.0";
 
 const HTML_PATH = path.join(__dirname, "index.html");
+const ZIP_PATH = path.join(__dirname, "build.zip");
+const ZIP_NAME = "build.zip";
+const ZIP_TYPE = "application/zip";
+
 const EXPECTED_HOSTNAME = process.env.EXPECTED_HOSTNAME || "testet1211.onrender.com";
 
 const TOKEN_SECRET = process.env.DOWNLOAD_SECRET || crypto.randomBytes(32).toString("hex");
-const TOKEN_TTL_MS = 5 * 60 * 1000;
+const TOKEN_TTL_MS = 10 * 60 * 1000;
 
-const FILES = {
-  exe: { path: path.join(__dirname, "build.exe"), type: "application/x-msdownload" },
-  zip: { path: path.join(__dirname, "build.zip"), type: "application/zip" }
-};
+// ---------------------------------------------------------------- utils
 
-const ORDER = ["exe", "zip"];
-
-// ---------------------------------------------------------------- hashes
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ba = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
 
 const hashCache = new Map();
 
-function sha256File(filePath, stats) {
-  const cached = hashCache.get(filePath);
+function sha256File(stats) {
+  const cached = hashCache.get(ZIP_PATH);
   if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
     return Promise.resolve(cached.sha256);
   }
 
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash("sha256");
-    const stream = fs.createReadStream(filePath);
+    const stream = fs.createReadStream(ZIP_PATH);
     stream.on("error", reject);
     stream.on("data", (chunk) => hash.update(chunk));
     stream.on("end", () => {
       const sha256 = hash.digest("hex");
-      hashCache.set(filePath, { mtimeMs: stats.mtimeMs, size: stats.size, sha256 });
+      hashCache.set(ZIP_PATH, { mtimeMs: stats.mtimeMs, size: stats.size, sha256 });
       resolve(sha256);
     });
   });
 }
 
-async function describeFiles() {
-  const out = {};
+async function sniff() {
+  const fh = await fsp.open(ZIP_PATH, "r");
+  try {
+    const buf = Buffer.alloc(64);
+    const { bytesRead } = await fh.read(buf, 0, 64, 0);
+    const head = buf.subarray(0, bytesRead);
 
-  for (const kind of ORDER) {
-    const entry = FILES[kind];
-    const stats = await fsp.stat(entry.path).catch(() => null);
-    if (!stats || !stats.isFile() || stats.size === 0) continue;
-
-    const sha256 = await sha256File(entry.path, stats).catch(() => null);
-    if (!sha256) continue;
-
-    out[kind] = { filename: path.basename(entry.path), size: stats.size, sha256 };
+    return {
+      lfsPointer: head.toString("utf8").startsWith("version https://git-lfs"),
+      magicOk: head.length >= 2 && head[0] === 0x50 && head[1] === 0x4b,
+      preview: head.subarray(0, 24).toString("latin1").replace(/[^\x20-\x7e]/g, ".")
+    };
+  } finally {
+    await fh.close();
   }
-
-  return out;
 }
 
-// ------------------------------------------------------------- turnstile
+async function describe() {
+  const stats = await fsp.stat(ZIP_PATH).catch(() => null);
+  if (!stats || !stats.isFile() || stats.size === 0) {
+    return { present: false, filename: ZIP_NAME };
+  }
+
+  const facts = await sniff().catch(() => ({ lfsPointer: false, magicOk: true, preview: "" }));
+  const sha256 = await sha256File(stats).catch(() => null);
+
+  return {
+    present: true,
+    filename: ZIP_NAME,
+    size: stats.size,
+    sha256,
+    ...facts
+  };
+}
+
+// ------------------------------------------------------------ turnstile
 
 async function verifyTurnstile(token) {
   const secret = process.env.TURNSTILE_SECRET_KEY;
@@ -99,29 +121,68 @@ async function readFormBody(req) {
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
-// --------------------------------------------------------------- helpers
+// -------------------------------------------------------------- signing
 
-function baseHeaders(extra) {
-  return {
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    ...extra
-  };
+function signToken() {
+  const payload = `${Date.now() + TOKEN_TTL_MS}-zip`;
+  const sig = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
 }
 
-function sendText(res, status, message, extra) {
+function readToken(token) {
+  if (typeof token !== "string" || token.length > 160) return false;
+
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+
+  const [payload, sig] = parts;
+  const parsed = /^(\d{10,16})-zip$/.exec(payload);
+  if (!parsed) return false;
+  if (Number(parsed[1]) < Date.now()) return false;
+
+  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("base64url");
+  return safeEqual(sig, expected);
+}
+
+// -------------------------------------------------------------- replies
+
+function headers(extra) {
+  return { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...extra };
+}
+
+function sendText(res, status, message) {
   const body = Buffer.from(message, "utf8");
-  res.writeHead(status, baseHeaders({
+  res.writeHead(status, headers({
     "Content-Type": "text/plain; charset=utf-8",
-    "Content-Length": body.length,
-    ...extra
+    "Content-Length": body.length
+  }));
+  res.end(body);
+}
+
+function sendHtml(res, status, message) {
+  const body = Buffer.from(
+    `<!DOCTYPE html><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<title>Download</title>` +
+    `<style>body{font:15px/1.6 Arial,sans-serif;color:#27364a;background:#f5f6f8;` +
+    `margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}` +
+    `div{max-width:420px;background:#fff;border:1px solid #e2e5e9;border-radius:5px;padding:32px;text-align:center}` +
+    `a{display:inline-block;margin-top:18px;padding:12px 22px;background:#263b59;color:#fff;` +
+    `text-decoration:none;border-radius:3px;font-weight:600}</style>` +
+    `<div><p>${message}</p><a href="/">Try again</a></div>`,
+    "utf8"
+  );
+
+  res.writeHead(status, headers({
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": body.length
   }));
   res.end(body);
 }
 
 function sendJson(res, status, value) {
   const body = Buffer.from(JSON.stringify(value), "utf8");
-  res.writeHead(status, baseHeaders({
+  res.writeHead(status, headers({
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": body.length
   }));
@@ -129,144 +190,80 @@ function sendJson(res, status, value) {
 }
 
 function methodNotAllowed(res, allow) {
-  const body = Buffer.from("Method not allowed", "utf8");
-  res.writeHead(405, baseHeaders({
-    "Content-Type": "text/plain; charset=utf-8",
-    "Content-Length": body.length,
-    "Allow": allow
-  }));
-  res.end(body);
+  sendText(res, 405, "Method not allowed");
 }
 
-function originOf(req) {
-  const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
-  const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost";
-  return `${proto}://${host}`;
-}
-
-// ----------------------------------------------------------- signed links
-
-function signToken(kind) {
-  const payload = `${Date.now() + TOKEN_TTL_MS}-${kind}`;
-  const sig = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("base64url");
-  return `${payload}.${sig}`;
-}
-
-function readToken(token) {
-  if (typeof token !== "string" || token.length > 160) return null;
-
-  const parts = token.split(".");
-  if (parts.length !== 2) return null;
-
-  const [payload, sig] = parts;
-  const parsed = /^(\d{10,16})-(exe|zip)$/.exec(payload);
-  if (!parsed) return null;
-  if (Number(parsed[1]) < Date.now()) return null;
-
-  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(payload).digest("base64url");
-  const a = Buffer.from(sig, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-
-  return parsed[2];
-}
-
-// -------------------------------------------------------- POST /download
+// ------------------------------------------------------------- download
 
 async function handleDownload(req, res) {
   try {
     const contentType = req.headers["content-type"] || "";
     if (!contentType.includes("application/x-www-form-urlencoded")) {
-      return sendText(res, 415, "Unsupported content type");
+      return sendHtml(res, 415, "Unsupported request type.");
+    }
+
+    const info = await describe();
+    if (!info.present) {
+      return sendHtml(res, 404, "No archive has been uploaded to the server yet.");
     }
 
     const form = await readFormBody(req);
-    const token = form.get("cf-turnstile-response");
 
-    if (!token) return sendText(res, 403, "Please complete Turnstile verification.");
-    if (!(await verifyTurnstile(token))) {
-      return sendText(res, 403, "Verification failed. Please try again.");
+    const bypass = process.env.TEST_BYPASS_SECRET;
+    const trusted = Boolean(bypass) && safeEqual(req.headers["x-test-bypass"], bypass);
+
+    if (!trusted) {
+      const token = form.get("cf-turnstile-response");
+      if (!token) return sendHtml(res, 403, "Please complete the verification first.");
+      if (!(await verifyTurnstile(token))) {
+        return sendHtml(res, 403, "Verification failed. Please try again.");
+      }
     }
 
-    const described = await describeFiles();
-    const available = ORDER.filter((k) => described[k]);
-
-    if (available.length === 0) {
-      console.error("No servable files. Looked for:", ORDER.map((k) => FILES[k].path).join(", "));
-      return sendText(res, 404, "No file available on the server");
-    }
-
-    const asked = (form.get("format") || "").toLowerCase().trim();
-    if (asked && !available.includes(asked)) {
-      return sendText(res, 409, `Format "${asked}" is not available on the server.`);
-    }
-
-    const requested = asked || available[0];
-    const base = `build-${crypto.randomInt(1000000, 10000000)}`;
-    const origin = originOf(req);
-    const files = {};
-
-    for (const kind of available) {
-      files[kind] = {
-        url: `${origin}/file/${signToken(kind)}/${base}.${kind}`,
-        filename: `${base}.${kind}`,
-        size: described[kind].size,
-        sha256: described[kind].sha256
-      };
-    }
-
-    sendJson(res, 200, {
-      requested,
-      default: available[0],
-      files,
-      expiresAt: Date.now() + TOKEN_TTL_MS
+    // 303 keeps the method change explicit and makes the browser perform a
+    // normal top-level navigation to the file. That is the pattern Chrome
+    // treats as a genuine download rather than a scripted one.
+    res.writeHead(303, {
+      Location: `/file/${signToken()}/${ZIP_NAME}`,
+      "Cache-Control": "no-store",
+      "Content-Length": 0
     });
+    res.end();
   } catch (error) {
-    console.error("Download request error:", error);
-    if (error.message === "Request too large") return sendText(res, 413, "Request too large");
-    sendText(res, 400, "Invalid download request");
+    console.error("Download error:", error);
+    if (error.message === "Request too large") return sendHtml(res, 413, "Request too large.");
+    sendHtml(res, 400, "Invalid download request.");
   }
 }
 
-// ------------------------------------------------------ GET /file/...
-
-async function serveFile(req, res, token, rawName) {
-  const kind = readToken(token);
-  if (!kind) return sendText(res, 403, "Download link expired. Please verify again.");
-
-  const entry = FILES[kind];
-  const expectedExt = path.extname(rawName).slice(1).toLowerCase();
-  if (expectedExt !== kind) return sendText(res, 400, "Link does not match file type");
+async function serveZip(req, res, token) {
+  if (!readToken(token)) return sendText(res, 403, "Download link expired. Please verify again.");
 
   let stats;
   try {
-    stats = await fsp.stat(entry.path);
+    stats = await fsp.stat(ZIP_PATH);
   } catch {
     return sendText(res, 404, "File not found");
   }
   if (!stats.isFile() || stats.size === 0) return sendText(res, 404, "File not found");
 
   const size = stats.size;
-  const safeName =
-    rawName.replace(/[^A-Za-z0-9._-]/g, "").replace(/^\.+/, "") || `build.${kind}`;
-
   const etag = `"${size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`;
 
-  const headers = {
-    "Content-Type": entry.type,
-    "Content-Disposition": `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+  const head = {
+    "Content-Type": ZIP_TYPE,
+    "Content-Disposition": `attachment; filename="${ZIP_NAME}"; filename*=UTF-8''${ZIP_NAME}`,
     "Accept-Ranges": "bytes",
     "Last-Modified": stats.mtime.toUTCString(),
     "ETag": etag,
-    // max-age=0 + must-revalidate keeps Chrome able to retry and resume
     "Cache-Control": "private, max-age=0, must-revalidate",
     "X-Content-Type-Options": "nosniff",
     "Cross-Origin-Resource-Policy": "same-origin"
   };
 
-  const ifNoneMatch = req.headers["if-none-match"];
-  if (ifNoneMatch && ifNoneMatch === etag && !req.headers["range"]) {
-    res.writeHead(304, headers);
+  const inm = req.headers["if-none-match"];
+  if (inm && inm === etag && !req.headers["range"]) {
+    res.writeHead(304, head);
     return res.end();
   }
 
@@ -279,23 +276,14 @@ async function serveFile(req, res, token, rawName) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
 
     if (match && (match[1] !== "" || match[2] !== "")) {
-      const hasStart = match[1] !== "";
-      const hasEnd = match[2] !== "";
-
-      if (hasStart) {
+      if (match[1] !== "") {
         start = Number(match[1]);
-        if (hasEnd) end = Number(match[2]);
+        if (match[2] !== "") end = Number(match[2]);
       } else {
-        const suffix = Number(match[2]);
-        start = Math.max(0, size - suffix);
+        start = Math.max(0, size - Number(match[2]));
       }
 
-      if (
-        !Number.isSafeInteger(start) ||
-        !Number.isSafeInteger(end) ||
-        start > end ||
-        start >= size
-      ) {
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= size) {
         res.writeHead(416, {
           "Content-Range": `bytes */${size}`,
           "Accept-Ranges": "bytes",
@@ -307,62 +295,36 @@ async function serveFile(req, res, token, rawName) {
 
       end = Math.min(end, size - 1);
       status = 206;
-      headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+      head["Content-Range"] = `bytes ${start}-${end}/${size}`;
     }
   }
 
-  headers["Content-Length"] = end - start + 1;
+  head["Content-Length"] = end - start + 1;
 
   if (req.method === "HEAD") {
-    res.writeHead(status, headers);
+    res.writeHead(status, head);
     return res.end();
   }
 
-  res.writeHead(status, headers);
+  res.writeHead(status, head);
 
-  const stream = fs.createReadStream(entry.path, { start, end });
+  const stream = fs.createReadStream(ZIP_PATH, { start, end });
   let closed = false;
 
-  const destroy = () => {
+  const kill = () => {
     if (closed) return;
     closed = true;
     stream.destroy();
   };
 
-  req.on("aborted", destroy);
-  res.on("close", destroy);
+  req.on("aborted", kill);
+  res.on("close", kill);
 
-  stream.on("error", (streamError) => {
-    console.error("File stream error:", streamError);
+  stream.on("error", (error) => {
+    console.error("Stream error:", error);
     if (!res.writableEnded) res.destroy();
   });
 
-  stream.pipe(res);
-}
-
-// -------------------------------------------------------------- payload
-
-async function sendPayload(req, res, kind, contentType) {
-  const entry = FILES[kind];
-  let stats;
-  try {
-    stats = await fsp.stat(entry.path);
-  } catch {
-    return sendText(res, 404, `${kind.toUpperCase()} file not found`);
-  }
-  if (!stats.isFile() || stats.size === 0) return sendText(res, 404, `${kind.toUpperCase()} file not found`);
-
-  res.writeHead(200, {
-    "Content-Type": contentType,
-    "Content-Length": stats.size,
-    "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-store"
-  });
-
-  if (req.method === "HEAD") return res.end();
-
-  const stream = fs.createReadStream(entry.path);
-  stream.on("error", () => res.destroy());
   stream.pipe(res);
 }
 
@@ -401,12 +363,21 @@ const server = http.createServer((req, res) => {
     try {
       listing = fs.readdirSync(__dirname);
     } catch {}
+    return sendJson(res, 200, { dirname: __dirname, zipPresent: fs.existsSync(ZIP_PATH), listing });
+  }
 
-    return sendJson(res, 200, {
-      dirname: __dirname,
-      present: Object.fromEntries(ORDER.map((k) => [k, fs.existsSync(FILES[k].path)])),
-      listing
-    });
+  if (p === "/info") {
+    if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
+    describe()
+      .then((info) => {
+        if (req.method === "HEAD") {
+          res.writeHead(200, { "Cache-Control": "no-store" });
+          return res.end();
+        }
+        sendJson(res, 200, info);
+      })
+      .catch(() => sendText(res, 500, "Unable to read file"));
+    return;
   }
 
   if (p === "/download") {
@@ -415,38 +386,10 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (p === "/info") {
-    if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
-
-    describeFiles()
-      .then((files) => {
-        const keys = ORDER.filter((k) => files[k]);
-        if (req.method === "HEAD") {
-          res.writeHead(200, { "Cache-Control": "no-store" });
-          return res.end();
-        }
-        sendJson(res, 200, { default: keys[0] || null, available: keys, files });
-      })
-      .catch(() => sendText(res, 500, "Unable to read files"));
-    return;
-  }
-
-  const fileMatch = p.match(/^\/file\/([^/]+)\/([^/]+\.(?:exe|zip))$/);
+  const fileMatch = p.match(/^\/file\/([^/]+)\/build\.zip$/);
   if (fileMatch) {
     if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
-
-    let name = fileMatch[2];
-    try {
-      name = decodeURIComponent(name);
-    } catch {}
-
-    serveFile(req, res, fileMatch[1], name);
-    return;
-  }
-
-  if (p === "/plain" || p === "/pdf-label") {
-    if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
-    sendPayload(req, res, "zip", p === "/plain" ? "text/plain; charset=utf-8" : "application/pdf");
+    serveZip(req, res, fileMatch[1]);
     return;
   }
 
@@ -477,35 +420,21 @@ const server = http.createServer((req, res) => {
   sendText(res, 404, "Not found");
 });
 
-// ---------------------------------------------------------------- boot
+// ----------------------------------------------------------------- boot
 
-function selfCheck() {
+(function selfCheck() {
   console.log("dirname:", __dirname);
 
-  let found = 0;
-  for (const kind of ORDER) {
-    const entry = FILES[kind];
-    if (fs.existsSync(entry.path)) {
-      console.log(`OK    ${kind}: ${entry.path} (${fs.statSync(entry.path).size} bytes)`);
-      found += 1;
-    } else {
-      console.log(`MISS  ${kind}: ${entry.path}`);
-    }
+  if (fs.existsSync(ZIP_PATH)) {
+    console.log(`OK    zip: ${ZIP_PATH} (${fs.statSync(ZIP_PATH).size} bytes)`);
+  } else {
+    console.error(`MISS  zip: ${ZIP_PATH} — the page will show a warning banner`);
   }
 
-  if (!fs.existsSync(HTML_PATH)) console.log(`MISS  html: ${HTML_PATH}`);
+  if (!fs.existsSync(HTML_PATH)) console.error(`MISS  html: ${HTML_PATH}`);
+})();
 
-  if (found === 0 && process.env.NODE_ENV === "production") {
-    console.error("No payload files baked into the image — refusing to start.");
-    process.exit(1);
-  }
-}
-
-selfCheck();
-
-server.listen(PORT, HOST, () => {
-  console.log(`Server listening on ${HOST}:${PORT}`);
-});
+server.listen(PORT, HOST, () => console.log(`Listening on ${HOST}:${PORT}`));
 
 server.on("error", (err) => {
   console.error("Server error:", err);
