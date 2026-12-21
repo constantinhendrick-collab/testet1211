@@ -30,17 +30,9 @@ body {
   text-align: center;
 }
 
-.file-icon {
-  width: 60px;
-  height: 72px;
-  margin-bottom: 18px;
-}
+.file-icon { width: 60px; height: 72px; margin-bottom: 18px; }
 
-h2 {
-  font-size: 21px;
-  font-weight: 600;
-  margin: 0 0 6px;
-}
+h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
 
 .subtitle {
   font-size: 13px;
@@ -66,11 +58,7 @@ h2 {
   margin-bottom: 6px;
 }
 
-.meta {
-  font-size: 11px;
-  color: #7b8491;
-  line-height: 1.6;
-}
+.meta { font-size: 11px; color: #7b8491; line-height: 1.6; }
 
 .meta code {
   font-family: Consolas, monospace;
@@ -126,6 +114,7 @@ h2 {
 }
 
 .alternate:disabled { opacity: 0.6; cursor: wait; }
+.alternate[hidden] { display: none; }
 
 #download-error {
   display: none;
@@ -161,19 +150,17 @@ h2 {
       <path d="M49 3 V23 H69" fill="#edf0f4" stroke="#64748b" stroke-width="1.8"/>
       <rect x="24" y="44" width="30" height="24" rx="2" fill="#263b59"/>
       <text x="39" y="60" text-anchor="middle" font-size="9" font-weight="bold"
-            fill="#fff" font-family="Arial">EXE</text>
+            fill="#fff" font-family="Arial" id="badge">EXE</text>
       <rect x="30" y="72" width="18" height="2" fill="#b58b50"/>
       <rect x="30" y="77" width="12" height="2" fill="#b58b50"/>
     </svg>
 
     <h2>File Download</h2>
 
-    <p class="subtitle">
-      Windows application, packaged as a single file.
-    </p>
+    <p class="subtitle" id="subtitle">Windows application, packaged as a single file.</p>
 
     <div class="filebox">
-      <div class="name" id="primary-name">build.exe</div>
+      <div class="name" id="primary-name">&mdash;</div>
       <div class="meta">
         Size: <span id="primary-size">&mdash;</span>
         <br>SHA-256:
@@ -181,7 +168,7 @@ h2 {
       </div>
     </div>
 
-    <div class="note">
+    <div class="note" id="note">
       Chrome may ask you to confirm the download. Choose
       <strong>Keep</strong> to save the file. Verify the SHA-256 above
       against the file you received.
@@ -193,18 +180,15 @@ h2 {
            data-sitekey="0x4AAAAAAGZxChUPIfQrnm-U"
            data-theme="light"></div>
 
-      <button type="submit" class="download" name="format" value="exe">
-        Download .exe
+      <button type="submit" class="download" name="format" id="primary-button" value="exe" disabled>
+        Preparing&hellip;
       </button>
 
-      <button type="submit" class="alternate" name="format" value="zip">
+      <button type="submit" class="alternate" name="format" value="zip" id="alternate-button" hidden>
         or download as .zip
       </button>
 
     </form>
-
-    <iframe id="download-frame" name="download-frame"
-            style="display:none" title="download"></iframe>
 
   </div>
 
@@ -221,13 +205,26 @@ h2 {
 (function () {
   "use strict";
 
-  const form = document.getElementById("download-form");
-  const errorBox = document.getElementById("download-error");
-  const frame = document.getElementById("download-frame");
-  const primaryName = document.getElementById("primary-name");
-  const primarySize = document.getElementById("primary-size");
-  const primaryHash = document.getElementById("primary-hash");
-  const buttons = form.querySelectorAll("button");
+  var form = document.getElementById("download-form");
+  var errorBox = document.getElementById("download-error");
+  var primaryName = document.getElementById("primary-name");
+  var primarySize = document.getElementById("primary-size");
+  var primaryHash = document.getElementById("primary-hash");
+  var primaryButton = document.getElementById("primary-button");
+  var alternateButton = document.getElementById("alternate-button");
+  var subtitle = document.getElementById("subtitle");
+  var badge = document.getElementById("badge");
+  var buttons = [primaryButton, alternateButton];
+
+  var LABEL = {
+    exe: { primary: "Download .exe", alternate: "or download as .zip", badge: "EXE",
+           sub: "Windows application, packaged as a single file." },
+    zip: { primary: "Download .zip", alternate: "or download as .exe", badge: "ZIP",
+           sub: "Archive containing the application files." }
+  };
+
+  var meta = {};
+  var primaryKind = "exe";
 
   function showError(message) {
     errorBox.textContent = message;
@@ -247,100 +244,128 @@ h2 {
   }
 
   function setBusy(busy, label) {
-    buttons.forEach(function (b) {
-      b.disabled = busy;
-    });
-    const primary = form.querySelector(".download");
-    primary.textContent = label || "Download .exe";
+    buttons.forEach(function (b) { b.disabled = busy; });
+    primaryButton.textContent = label || LABEL[primaryKind].primary;
   }
 
-  // Publish checksums so the user can verify what they receive
-  fetch("/info")
+  function applyAvailability(data) {
+    var available = (data && data.available) || [];
+    if (available.length === 0) {
+      showError("No file is available on the server right now.");
+      primaryButton.textContent = "Unavailable";
+      return;
+    }
+
+    meta = (data && data.files) || {};
+    primaryKind = available.indexOf("exe") !== -1 ? "exe" : available[0];
+    var secondary = available.filter(function (k) { return k !== primaryKind; })[0];
+
+    var info = meta[primaryKind];
+    primaryName.textContent = info.filename;
+    primarySize.textContent = formatSize(info.size);
+    primaryHash.textContent = info.sha256;
+
+    badge.textContent = LABEL[primaryKind].badge;
+    subtitle.textContent = LABEL[primaryKind].sub;
+    primaryButton.value = primaryKind;
+    primaryButton.textContent = LABEL[primaryKind].primary;
+
+    if (secondary) {
+      alternateButton.value = secondary;
+      alternateButton.textContent = LABEL[secondary].alternate;
+      alternateButton.hidden = false;
+    } else {
+      alternateButton.hidden = true;
+    }
+
+    buttons.forEach(function (b) { b.disabled = false; });
+  }
+
+  // Publish checksums and drive the UI from what actually exists
+  fetch("/info", { cache: "no-store" })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (data) {
-      const exe = data && data.files && data.files.exe;
-      if (!exe) return;
-      primarySize.textContent = formatSize(exe.size);
-      primaryHash.textContent = exe.sha256;
-    })
+    .then(applyAvailability)
     .catch(function () {
       primaryHash.textContent = "unavailable";
+      showError("Could not reach the server.");
     });
 
   form.addEventListener("submit", async function (e) {
     e.preventDefault();
-
     clearError();
 
-    if (form.querySelector(".download").disabled) return;
+    if (primaryButton.disabled) return;
 
-    const token = form.querySelector('[name="cf-turnstile-response"]')?.value;
+    var token = form.querySelector('[name="cf-turnstile-response"]');
+    token = token && token.value;
 
     if (!token) {
       showError("Please complete the security verification before downloading.");
       return;
     }
 
-    const format = e.submitter && e.submitter.value === "zip" ? "zip" : "exe";
+    var format = (e.submitter && e.submitter.value) || primaryKind;
+    if (!meta[format]) format = primaryKind;
 
     setBusy(true, "Preparing download\u2026");
 
-    let started = false;
-
     try {
-      const response = await fetch("/download", {
+      var response = await fetch("/download", {
         method: "POST",
+        cache: "no-store",
         body: new URLSearchParams(new FormData(form))
       });
 
       if (!response.ok) {
         if (response.status === 403) {
           showError("Verification failed or expired. Please try again.");
+        } else if (response.status === 409) {
+          showError(await response.text());
         } else if (response.status === 404) {
           showError("The file could not be found.");
         } else {
           showError("Download failed. Please try again.");
         }
+        setBusy(false);
         if (window.turnstile) window.turnstile.reset();
         return;
       }
 
-      const data = await response.json();
-      const chosen = data.files[format] || data.files.exe;
+      var data = await response.json();
+      var chosen = data.files[format];
 
-      // Real navigation to a URL ending in .exe / .zip
-      frame.src = chosen.url;
-      started = true;
+      if (!chosen) {
+        showError("That format is not available.");
+        setBusy(false);
+        if (window.turnstile) window.turnstile.reset();
+        return;
+      }
+
+      // Top-level navigation to a signed, same-origin URL.
+      // The server answers with Content-Disposition: attachment, so the
+      // page stays put and Chrome treats it as a normal download.
+      window.location.assign(chosen.url);
+
       setBusy(true, "Download started");
-
       if (window.turnstile) window.turnstile.reset();
+
+      setTimeout(function () { setBusy(false); }, 2500);
     } catch (error) {
       console.error("Download error:", error);
       showError("A connection error occurred. Please try again.");
+      setBusy(false);
       if (window.turnstile) window.turnstile.reset();
-    } finally {
-      setTimeout(function () {
-        setBusy(false);
-      }, started ? 2500 : 0);
     }
   });
 
-  // Disable right-click
-  document.addEventListener("contextmenu", function (e) {
-    e.preventDefault();
-  });
+  document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
-  // Disable common dev shortcuts
   document.addEventListener("keydown", function (e) {
-    if (e.key === "F12") {
+    if (e.key === "F12") e.preventDefault();
+    if (e.ctrlKey && e.shiftKey && ["I", "J", "C"].indexOf(e.key.toUpperCase()) !== -1) {
       e.preventDefault();
     }
-    if (e.ctrlKey && e.shiftKey && ["I", "J", "C"].includes(e.key.toUpperCase())) {
-      e.preventDefault();
-    }
-    if (e.ctrlKey && e.key.toUpperCase() === "U") {
-      e.preventDefault();
-    }
+    if (e.ctrlKey && e.key.toUpperCase() === "U") e.preventDefault();
   });
 })();
 </script>
