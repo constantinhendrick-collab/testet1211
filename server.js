@@ -13,14 +13,12 @@ const HTML_PATH = path.join(__dirname, "index.html");
 
 const EXPECTED_HOSTNAME = "testet1211.onrender.com";
 
-// Set DOWNLOAD_SECRET in the Render dashboard. Falls back to a random
-// per-boot secret, fine because links only live 5 minutes.
 const TOKEN_SECRET =
   process.env.DOWNLOAD_SECRET || crypto.randomBytes(32).toString("hex");
 const TOKEN_TTL_MS = 5 * 60 * 1000;
 
-// Servable files. "exe" is the primary: a direct .exe GET is the least
-// ambiguous thing you can hand Chrome. "zip" is the alternate.
+// Both entries are optional. Whatever exists on disk gets served; the
+// default format is whichever one is present.
 const FILES = {
   exe: {
     path: path.join(__dirname, "build.exe"),
@@ -34,7 +32,7 @@ const FILES = {
 
 // --- checksums ------------------------------------------------------
 
-const hashCache = new Map(); // path -> { mtimeMs, size, sha256 }
+const hashCache = new Map();
 
 function sha256File(filePath, stats) {
   const cached = hashCache.get(filePath);
@@ -143,7 +141,7 @@ function sendJson(res, status, value) {
   res.end(body);
 }
 
-// --- signed, expiring, format-bound links ---------------------------
+// --- signed links ---------------------------------------------------
 
 function signToken(kind) {
   const payload = `${Date.now() + TOKEN_TTL_MS}-${kind}`;
@@ -154,7 +152,6 @@ function signToken(kind) {
   return `${payload}.${sig}`;
 }
 
-// Returns the kind bound into the token, or null if invalid/expired.
 function readToken(token) {
   if (typeof token !== "string" || token.length > 128) return null;
 
@@ -179,7 +176,7 @@ function readToken(token) {
   return parsed[2];
 }
 
-// --- POST /download : verify, hand back signed URLs -----------------
+// --- POST /download -------------------------------------------------
 
 async function handleDownload(req, res) {
   try {
@@ -191,7 +188,6 @@ async function handleDownload(req, res) {
 
     const form = await readFormBody(req);
     const token = form.get("cf-turnstile-response");
-    const requested = form.get("format") === "zip" ? "zip" : "exe";
 
     if (!token) {
       return sendText(res, 403, "Please complete Turnstile verification.");
@@ -202,13 +198,24 @@ async function handleDownload(req, res) {
     }
 
     const described = await describeFiles();
+    const available = Object.keys(described);
 
-    if (!described[requested]) return sendText(res, 404, "File not found");
+    if (available.length === 0) {
+      console.error(
+        "No servable files. Looked for:",
+        Object.values(FILES).map((f) => f.path).join(", ")
+      );
+      return sendText(res, 404, "No file available on the server");
+    }
+
+    // Honour the request, but fall back instead of 404ing
+    const asked = form.get("format");
+    const requested = available.includes(asked) ? asked : available[0];
 
     const base = `build-${crypto.randomInt(1000000, 10000000)}`;
     const links = {};
 
-    for (const kind of Object.keys(described)) {
+    for (const kind of available) {
       links[kind] = {
         url: `/file/${signToken(kind)}/${base}.${kind}`,
         filename: `${base}.${kind}`,
@@ -217,7 +224,7 @@ async function handleDownload(req, res) {
       };
     }
 
-    sendJson(res, 200, { requested, files: links });
+    sendJson(res, 200, { requested, default: available[0], files: links });
   } catch (error) {
     console.error("Download request error:", error);
 
@@ -229,7 +236,7 @@ async function handleDownload(req, res) {
   }
 }
 
-// --- GET /file/<token>/<name>.<exe|zip> : the actual download -------
+// --- GET /file/... --------------------------------------------------
 
 async function serveFile(req, res, token, name) {
   const kind = readToken(token);
@@ -238,8 +245,7 @@ async function serveFile(req, res, token, name) {
     return sendText(res, 403, "Download link expired. Please verify again.");
   }
 
-  const requestedExt = path.extname(name).slice(1).toLowerCase();
-  if (requestedExt !== kind) {
+  if (path.extname(name).slice(1).toLowerCase() !== kind) {
     return sendText(res, 400, "Link does not match file type");
   }
 
@@ -265,13 +271,11 @@ async function serveFile(req, res, token, name) {
     "Accept-Ranges": "bytes",
     "Last-Modified": stats.mtime.toUTCString(),
     "ETag": `"${size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`,
-    // cacheable so a Chrome retry after "Keep" does not re-download
     "Cache-Control": "private, max-age=300",
     "X-Content-Type-Options": "nosniff",
     "X-Download-Options": "noopen"
   };
 
-  // Range support: resumable downloads look less sketchy
   let start = 0;
   let end = size - 1;
   let status = 200;
@@ -328,10 +332,9 @@ async function serveFile(req, res, token, name) {
   stream.pipe(res);
 }
 
-// --- router --------------------------------------------------------
+// --- router ---------------------------------------------------------
 
 const server = http.createServer((req, res) => {
-  // Force HTTPS: a download over HTTP is flagged as insecure
   if (req.headers["x-forwarded-proto"] === "http") {
     const host = req.headers.host || "localhost";
     res.writeHead(308, { Location: `https://${host}${req.url}` });
@@ -343,6 +346,27 @@ const server = http.createServer((req, res) => {
     url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   } catch {
     return sendText(res, 400, "Bad request");
+  }
+
+  // What is actually on disk right now
+  if (url.pathname === "/debug/files") {
+    let listing;
+    try {
+      listing = fs.readdirSync(__dirname);
+    } catch {
+      listing = [];
+    }
+
+    return sendJson(res, 200, {
+      dirname: __dirname,
+      present: Object.fromEntries(
+        Object.entries(FILES).map(([kind, f]) => [
+          kind,
+          fs.existsSync(f.path)
+        ])
+      ),
+      listing
+    });
   }
 
   if (url.pathname === "/download") {
@@ -358,7 +382,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Public metadata: sizes and checksums, no verification needed
   if (url.pathname === "/info") {
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, {
@@ -370,14 +393,14 @@ const server = http.createServer((req, res) => {
 
     describeFiles()
       .then((files) => {
+        const keys = Object.keys(files);
+
         if (req.method === "HEAD") {
-          res.writeHead(200, {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "no-store"
-          });
+          res.writeHead(200, { "Cache-Control": "no-store" });
           return res.end();
         }
-        sendJson(res, 200, { files });
+
+        sendJson(res, 200, { default: keys[0] || null, files });
       })
       .catch(() => sendText(res, 500, "Unable to read files"));
 
@@ -403,7 +426,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // MIME-mismatch test routes, for debugging only
   if (url.pathname === "/plain" || url.pathname === "/pdf-label") {
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, {
@@ -414,7 +436,7 @@ const server = http.createServer((req, res) => {
     }
 
     fs.readFile(FILES.zip.path, (err, data) => {
-      if (err) return sendText(res, 500, "Unable to read ZIP file");
+      if (err) return sendText(res, 404, "ZIP file not found");
 
       res.writeHead(200, {
         "Content-Type":
@@ -472,6 +494,27 @@ const server = http.createServer((req, res) => {
 
   sendText(res, 404, "Not found");
 });
+
+// --- boot self-check ------------------------------------------------
+
+function selfCheck() {
+  console.log("dirname:", __dirname);
+
+  for (const [kind, entry] of Object.entries(FILES)) {
+    if (fs.existsSync(entry.path)) {
+      const size = fs.statSync(entry.path).size;
+      console.log(`OK    ${kind}: ${entry.path} (${size} bytes)`);
+    } else {
+      console.log(`MISS  ${kind}: ${entry.path}`);
+    }
+  }
+
+  if (!fs.existsSync(HTML_PATH)) {
+    console.log(`MISS  html: ${HTML_PATH}`);
+  }
+}
+
+selfCheck();
 
 server.listen(PORT, HOST, () => {
   console.log(`Server listening on ${HOST}:${PORT}`);
