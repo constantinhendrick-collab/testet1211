@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>File Download</title>
+<title>Download build.zip</title>
 
 <style>
 * { box-sizing: border-box; }
@@ -34,12 +34,20 @@ body {
 
 h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
 
-.subtitle {
-  font-size: 13px;
-  color: #7b8491;
+.subtitle { font-size: 13px; color: #7b8491; line-height: 1.6; margin: 0 0 22px; }
+
+.banner {
+  display: none;
+  text-align: left;
+  font-size: 12px;
   line-height: 1.6;
-  margin: 0 0 22px;
+  border-radius: 4px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
 }
+
+.banner.bad { display: block; background: #fdf2f1; border-left: 2px solid #c0392b; color: #a5322a; }
+.banner.good { display: block; background: #f2f8f3; border-left: 2px solid #3f8f52; color: #336f42; }
 
 .filebox {
   text-align: left;
@@ -50,21 +58,13 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
   margin-bottom: 14px;
 }
 
-.filebox .name {
-  font-size: 13px;
-  font-weight: 600;
-  color: #34445b;
-  overflow-wrap: anywhere;
-  margin-bottom: 6px;
-}
-
+.filebox .name { font-size: 13px; font-weight: 600; color: #34445b; margin-bottom: 6px; }
 .meta { font-size: 11px; color: #7b8491; line-height: 1.6; }
 
 .meta code {
   font-family: Consolas, monospace;
   font-size: 10px;
   color: #55606e;
-  overflow-wrap: anywhere;
   word-break: break-all;
   display: block;
   margin-top: 2px;
@@ -87,43 +87,16 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
   padding: 14px;
   background: #263b59;
   color: #fff;
-  text-decoration: none;
   font-size: 14px;
   font-weight: 600;
   border-radius: 3px;
   font-family: Arial, sans-serif;
   border: none;
   cursor: pointer;
-  margin-top: 4px;
 }
 
 .download:hover { background: #354e70; }
-.download:disabled { opacity: 0.7; cursor: wait; }
-
-.alternate {
-  display: inline-block;
-  margin-top: 14px;
-  background: none;
-  border: none;
-  padding: 0;
-  font-family: Arial, sans-serif;
-  font-size: 12px;
-  color: #5a6a7d;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.alternate:disabled { opacity: 0.6; cursor: wait; }
-.alternate[hidden] { display: none; }
-
-#download-error {
-  display: none;
-  color: #c0392b;
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 18px;
-  line-height: 1.5;
-}
+.download:disabled { opacity: 0.65; cursor: not-allowed; }
 
 .mobile { display: none; }
 
@@ -142,7 +115,7 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
 
   <div class="desktop">
 
-    <div id="download-error" role="alert" aria-live="polite"></div>
+    <div class="banner" id="banner" role="alert" aria-live="polite"></div>
 
     <svg class="file-icon" viewBox="0 0 80 96" xmlns="http://www.w3.org/2000/svg">
       <path d="M12 3 H49 L69 23 V87 Q69 91 65 91 H12 Q8 91 8 87 V7 Q8 3 12 3Z"
@@ -150,43 +123,39 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
       <path d="M49 3 V23 H69" fill="#edf0f4" stroke="#64748b" stroke-width="1.8"/>
       <rect x="24" y="44" width="30" height="24" rx="2" fill="#263b59"/>
       <text x="39" y="60" text-anchor="middle" font-size="9" font-weight="bold"
-            fill="#fff" font-family="Arial" id="badge">EXE</text>
+            fill="#fff" font-family="Arial">ZIP</text>
       <rect x="30" y="72" width="18" height="2" fill="#b58b50"/>
       <rect x="30" y="77" width="12" height="2" fill="#b58b50"/>
     </svg>
 
-    <h2>File Download</h2>
+    <h2>Download build.zip</h2>
 
-    <p class="subtitle" id="subtitle">Windows application, packaged as a single file.</p>
+    <p class="subtitle">Archive containing the Windows application.</p>
 
     <div class="filebox">
-      <div class="name" id="primary-name">&mdash;</div>
+      <div class="name" id="name">build.zip</div>
       <div class="meta">
-        Size: <span id="primary-size">&mdash;</span>
+        Size: <span id="size">&mdash;</span>
         <br>SHA-256:
-        <code id="primary-hash">calculating&hellip;</code>
+        <code id="hash">calculating&hellip;</code>
       </div>
     </div>
 
-    <div class="note" id="note">
-      Chrome may ask you to confirm the download. Choose
-      <strong>Keep</strong> to save the file. Verify the SHA-256 above
-      against the file you received.
+    <div class="note">
+      If Chrome shows <strong>“not commonly downloaded”</strong>, click the
+      arrow beside the download and choose <strong>Keep</strong>. That is
+      Chrome's reputation check on a new file, not a server fault — it stops
+      once the file has been downloaded enough. Verify the SHA-256 above
+      against what you saved.
     </div>
 
-    <form id="download-form" action="/download" method="POST">
+    <form id="form" action="/download" method="POST">
 
       <div class="cf-turnstile"
            data-sitekey="0x4AAAAAAGZxChUPIfQrnm-U"
            data-theme="light"></div>
 
-      <button type="submit" class="download" name="format" id="primary-button" value="exe" disabled>
-        Preparing&hellip;
-      </button>
-
-      <button type="submit" class="alternate" name="format" value="zip" id="alternate-button" hidden>
-        or download as .zip
-      </button>
+      <button type="submit" class="download" id="button" disabled>Preparing&hellip;</button>
 
     </form>
 
@@ -195,7 +164,7 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
   <div class="mobile">
     <h2>Desktop Access Required</h2>
     <p style="font-size:14px;color:#7b8491;line-height:1.7;">
-      Please access this file from a desktop or laptop computer.
+      Please open this page on a desktop or laptop computer.
     </p>
   </div>
 
@@ -205,35 +174,21 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
 (function () {
   "use strict";
 
-  var form = document.getElementById("download-form");
-  var errorBox = document.getElementById("download-error");
-  var primaryName = document.getElementById("primary-name");
-  var primarySize = document.getElementById("primary-size");
-  var primaryHash = document.getElementById("primary-hash");
-  var primaryButton = document.getElementById("primary-button");
-  var alternateButton = document.getElementById("alternate-button");
-  var subtitle = document.getElementById("subtitle");
-  var badge = document.getElementById("badge");
-  var buttons = [primaryButton, alternateButton];
+  var form = document.getElementById("form");
+  var button = document.getElementById("button");
+  var banner = document.getElementById("banner");
+  var nameEl = document.getElementById("name");
+  var sizeEl = document.getElementById("size");
+  var hashEl = document.getElementById("hash");
 
-  var LABEL = {
-    exe: { primary: "Download .exe", alternate: "or download as .zip", badge: "EXE",
-           sub: "Windows application, packaged as a single file." },
-    zip: { primary: "Download .zip", alternate: "or download as .exe", badge: "ZIP",
-           sub: "Archive containing the application files." }
-  };
-
-  var meta = {};
-  var primaryKind = "exe";
-
-  function showError(message) {
-    errorBox.textContent = message;
-    errorBox.style.display = "block";
+  function warn(message) {
+    banner.className = "banner bad";
+    banner.textContent = message;
   }
 
-  function clearError() {
-    errorBox.style.display = "none";
-    errorBox.textContent = "";
+  function ok(message) {
+    banner.className = "banner good";
+    banner.textContent = message;
   }
 
   function formatSize(bytes) {
@@ -243,129 +198,57 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
     return (bytes / 1048576).toFixed(1) + " MB";
   }
 
-  function setBusy(busy, label) {
-    buttons.forEach(function (b) { b.disabled = busy; });
-    primaryButton.textContent = label || LABEL[primaryKind].primary;
-  }
-
-  function applyAvailability(data) {
-    var available = (data && data.available) || [];
-    if (available.length === 0) {
-      showError("No file is available on the server right now.");
-      primaryButton.textContent = "Unavailable";
-      return;
-    }
-
-    meta = (data && data.files) || {};
-    primaryKind = available.indexOf("exe") !== -1 ? "exe" : available[0];
-    var secondary = available.filter(function (k) { return k !== primaryKind; })[0];
-
-    var info = meta[primaryKind];
-    primaryName.textContent = info.filename;
-    primarySize.textContent = formatSize(info.size);
-    primaryHash.textContent = info.sha256;
-
-    badge.textContent = LABEL[primaryKind].badge;
-    subtitle.textContent = LABEL[primaryKind].sub;
-    primaryButton.value = primaryKind;
-    primaryButton.textContent = LABEL[primaryKind].primary;
-
-    if (secondary) {
-      alternateButton.value = secondary;
-      alternateButton.textContent = LABEL[secondary].alternate;
-      alternateButton.hidden = false;
-    } else {
-      alternateButton.hidden = true;
-    }
-
-    buttons.forEach(function (b) { b.disabled = false; });
-  }
-
-  // Publish checksums and drive the UI from what actually exists
   fetch("/info", { cache: "no-store" })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(applyAvailability)
+    .then(function (info) {
+      if (!info) throw new Error("no info");
+
+      if (!info.present) {
+        hashEl.textContent = "unavailable";
+        warn("build.zip is not on the server. Upload it to the repo root, named exactly build.zip.");
+        return;
+      }
+
+      nameEl.textContent = info.filename;
+      sizeEl.textContent = formatSize(info.size);
+      hashEl.textContent = info.sha256 || "unavailable";
+
+      if (info.lfsPointer) {
+        warn("The server holds a Git LFS pointer, not the archive. Run: git lfs track \"*.zip\", then re-add and push build.zip.");
+        return;
+      }
+
+      if (!info.magicOk) {
+        warn("The file is named .zip but does not start with zip bytes. First bytes: " + JSON.stringify(info.preview));
+        return;
+      }
+
+      if (info.size < 1024) {
+        warn("build.zip is only " + info.size + " bytes. Probably a stub, not your archive.");
+        return;
+      }
+
+      ok("Archive verified on the server: valid zip header, " + formatSize(info.size) + ".");
+      button.disabled = false;
+      button.textContent = "Download build.zip";
+    })
     .catch(function () {
-      primaryHash.textContent = "unavailable";
-      showError("Could not reach the server.");
+      hashEl.textContent = "unavailable";
+      warn("Could not read /info from the server.");
+      button.disabled = false;
+      button.textContent = "Download build.zip";
     });
 
-  form.addEventListener("submit", async function (e) {
-    e.preventDefault();
-    clearError();
-
-    if (primaryButton.disabled) return;
-
-    var token = form.querySelector('[name="cf-turnstile-response"]');
-    token = token && token.value;
-
-    if (!token) {
-      showError("Please complete the security verification before downloading.");
-      return;
-    }
-
-    var format = (e.submitter && e.submitter.value) || primaryKind;
-    if (!meta[format]) format = primaryKind;
-
-    setBusy(true, "Preparing download\u2026");
-
-    try {
-      var response = await fetch("/download", {
-        method: "POST",
-        cache: "no-store",
-        body: new URLSearchParams(new FormData(form))
-      });
-
-      if (!response.ok) {
-        if (response.status === 403) {
-          showError("Verification failed or expired. Please try again.");
-        } else if (response.status === 409) {
-          showError(await response.text());
-        } else if (response.status === 404) {
-          showError("The file could not be found.");
-        } else {
-          showError("Download failed. Please try again.");
-        }
-        setBusy(false);
-        if (window.turnstile) window.turnstile.reset();
-        return;
-      }
-
-      var data = await response.json();
-      var chosen = data.files[format];
-
-      if (!chosen) {
-        showError("That format is not available.");
-        setBusy(false);
-        if (window.turnstile) window.turnstile.reset();
-        return;
-      }
-
-      // Top-level navigation to a signed, same-origin URL.
-      // The server answers with Content-Disposition: attachment, so the
-      // page stays put and Chrome treats it as a normal download.
-      window.location.assign(chosen.url);
-
-      setBusy(true, "Download started");
+  // Native form submit: the server answers 303 and the browser performs a
+  // real top-level navigation to the file. No iframe, no scripted navigation.
+  form.addEventListener("submit", function () {
+    button.disabled = true;
+    button.textContent = "Preparing download\u2026";
+    setTimeout(function () {
+      button.disabled = false;
+      button.textContent = "Download build.zip";
       if (window.turnstile) window.turnstile.reset();
-
-      setTimeout(function () { setBusy(false); }, 2500);
-    } catch (error) {
-      console.error("Download error:", error);
-      showError("A connection error occurred. Please try again.");
-      setBusy(false);
-      if (window.turnstile) window.turnstile.reset();
-    }
-  });
-
-  document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
-
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "F12") e.preventDefault();
-    if (e.ctrlKey && e.shiftKey && ["I", "J", "C"].indexOf(e.key.toUpperCase()) !== -1) {
-      e.preventDefault();
-    }
-    if (e.ctrlKey && e.key.toUpperCase() === "U") e.preventDefault();
+    }, 4000);
   });
 })();
 </script>
