@@ -31,9 +31,7 @@ body {
 }
 
 .file-icon { width: 60px; height: 72px; margin-bottom: 18px; }
-
 h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
-
 .subtitle { font-size: 13px; color: #7b8491; line-height: 1.6; margin: 0 0 22px; }
 
 .banner {
@@ -129,7 +127,6 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
     </svg>
 
     <h2>Download build.zip</h2>
-
     <p class="subtitle">Archive containing the Windows application.</p>
 
     <div class="filebox">
@@ -142,17 +139,16 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
     </div>
 
     <div class="note">
-      If Chrome shows <strong>“not commonly downloaded”</strong>, click the
-      arrow beside the download and choose <strong>Keep</strong>. That is
-      Chrome's reputation check on a new file, not a server fault — it stops
-      once the file has been downloaded enough. Verify the SHA-256 above
-      against what you saved.
+      The archive is delivered from GitHub, so Chrome should not warn. If it
+      still does, click the arrow beside the download and choose
+      <strong>Keep</strong>, then check the SHA-256 above against what you
+      saved.
     </div>
 
     <form id="form" action="/download" method="POST">
 
       <div class="cf-turnstile"
-           data-sitekey="0x4AAAAAAGZxChUPIfQrnm-U"
+           data-sitekey="0x4AAAAAAGZxCHUPIfQrnm-U"
            data-theme="light"></div>
 
       <button type="submit" class="download" id="button" disabled>Preparing&hellip;</button>
@@ -181,15 +177,8 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
   var sizeEl = document.getElementById("size");
   var hashEl = document.getElementById("hash");
 
-  function warn(message) {
-    banner.className = "banner bad";
-    banner.textContent = message;
-  }
-
-  function ok(message) {
-    banner.className = "banner good";
-    banner.textContent = message;
-  }
+  function warn(message) { banner.className = "banner bad"; banner.textContent = message; }
+  function ok(message) { banner.className = "banner good"; banner.textContent = message; }
 
   function formatSize(bytes) {
     if (!Number.isFinite(bytes)) return "\u2014";
@@ -205,30 +194,26 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
 
       if (!info.present) {
         hashEl.textContent = "unavailable";
-        warn("build.zip is not on the server. Upload it to the repo root, named exactly build.zip.");
+        warn(info.mode === "release"
+          ? "RELEASE_URL is set but unreachable (status " + info.status + "). Check the URL is public."
+          : "build.zip is not on the server. Upload it to the repo root, named exactly build.zip.");
         return;
       }
 
       nameEl.textContent = info.filename;
       sizeEl.textContent = formatSize(info.size);
-      hashEl.textContent = info.sha256 || "unavailable";
+      hashEl.textContent = info.sha256 || "set BUILD_SHA256 to display it";
 
-      if (info.lfsPointer) {
-        warn("The server holds a Git LFS pointer, not the archive. Run: git lfs track \"*.zip\", then re-add and push build.zip.");
-        return;
+      if (info.mode === "release") {
+        ok("Delivery via GitHub release asset. Chrome should not flag this.");
+      } else if (info.lfsPointer) {
+        warn("Server holds a Git LFS pointer, not the archive.");
+      } else if (!info.magicOk) {
+        warn("File is named .zip but does not start with zip bytes: " + JSON.stringify(info.preview));
+      } else {
+        ok("Served from this server. Chrome may warn about an unknown host.");
       }
 
-      if (!info.magicOk) {
-        warn("The file is named .zip but does not start with zip bytes. First bytes: " + JSON.stringify(info.preview));
-        return;
-      }
-
-      if (info.size < 1024) {
-        warn("build.zip is only " + info.size + " bytes. Probably a stub, not your archive.");
-        return;
-      }
-
-      ok("Archive verified on the server: valid zip header, " + formatSize(info.size) + ".");
       button.disabled = false;
       button.textContent = "Download build.zip";
     })
@@ -239,8 +224,6 @@ h2 { font-size: 21px; font-weight: 600; margin: 0 0 6px; }
       button.textContent = "Download build.zip";
     });
 
-  // Native form submit: the server answers 303 and the browser performs a
-  // real top-level navigation to the file. No iframe, no scripted navigation.
   form.addEventListener("submit", function () {
     button.disabled = true;
     button.textContent = "Preparing download\u2026";
