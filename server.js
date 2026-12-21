@@ -14,6 +14,9 @@ const ZIP_PATH = path.join(__dirname, "build.zip");
 const ZIP_NAME = "build.zip";
 const ZIP_TYPE = "application/zip";
 
+const RELEASE_URL = process.env.RELEASE_URL || "";
+const BUILD_SHA256 = process.env.BUILD_SHA256 || "";
+
 const EXPECTED_HOSTNAME = process.env.EXPECTED_HOSTNAME || "testet1211.onrender.com";
 
 const TOKEN_SECRET = process.env.DOWNLOAD_SECRET || crypto.randomBytes(32).toString("hex");
@@ -66,22 +69,68 @@ async function sniff() {
   }
 }
 
-async function describe() {
+// ------------------------------------------------------------ describe
+
+let releaseCache = { at: 0, value: null };
+
+async function describeRelease() {
+  if (releaseCache.value && Date.now() - releaseCache.at < 60_000) return releaseCache.value;
+
+  let value;
+
+  try {
+    const head = await fetch(RELEASE_URL, {
+      method: "HEAD",
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000)
+    });
+
+    const length = Number(head.headers.get("content-length"));
+
+    value = {
+      present: head.ok,
+      mode: "release",
+      filename: ZIP_NAME,
+      size: Number.isFinite(length) && length > 0 ? length : null,
+      sha256: BUILD_SHA256 || null,
+      status: head.status
+    };
+  } catch (error) {
+    value = {
+      present: false,
+      mode: "release",
+      filename: ZIP_NAME,
+      sha256: BUILD_SHA256 || null,
+      status: 0,
+      note: error.message
+    };
+  }
+
+  releaseCache = { at: Date.now(), value };
+  return value;
+}
+
+async function describeLocal() {
   const stats = await fsp.stat(ZIP_PATH).catch(() => null);
   if (!stats || !stats.isFile() || stats.size === 0) {
-    return { present: false, filename: ZIP_NAME };
+    return { present: false, mode: "local", filename: ZIP_NAME };
   }
 
   const facts = await sniff().catch(() => ({ lfsPointer: false, magicOk: true, preview: "" }));
   const sha256 = await sha256File(stats).catch(() => null);
 
-  return {
-    present: true,
-    filename: ZIP_NAME,
-    size: stats.size,
-    sha256,
-    ...facts
-  };
+  return { present: true, mode: "local", filename: ZIP_NAME, size: stats.size, sha256, ...facts };
+}
+
+async function describe() {
+  if (RELEASE_URL) {
+    const info = await describeRelease();
+    if (info.present) return info;
+    const local = await describeLocal();
+    if (local.present) return { ...local, note: "release unreachable, using local copy" };
+    return info;
+  }
+  return describeLocal();
 }
 
 // ------------------------------------------------------------ turnstile
@@ -103,7 +152,7 @@ async function verifyTurnstile(token) {
     const result = await response.json();
     return result.success === true && result.hostname === EXPECTED_HOSTNAME;
   } catch (error) {
-    console.error("Turnstile verification error:", error);
+    console.error("Turnstile error:", error);
     return false;
   }
 }
@@ -162,10 +211,9 @@ function sendText(res, status, message) {
 function sendHtml(res, status, message) {
   const body = Buffer.from(
     `<!DOCTYPE html><meta charset="utf-8">` +
-    `<meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `<title>Download</title>` +
-    `<style>body{font:15px/1.6 Arial,sans-serif;color:#27364a;background:#f5f6f8;` +
-    `margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>Download</title>` +
+    `<style>body{font:15px/1.6 Arial,sans-serif;color:#27364a;background:#f5f6f8;margin:0;` +
+    `min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}` +
     `div{max-width:420px;background:#fff;border:1px solid #e2e5e9;border-radius:5px;padding:32px;text-align:center}` +
     `a{display:inline-block;margin-top:18px;padding:12px 22px;background:#263b59;color:#fff;` +
     `text-decoration:none;border-radius:3px;font-weight:600}</style>` +
@@ -189,8 +237,9 @@ function sendJson(res, status, value) {
   res.end(body);
 }
 
-function methodNotAllowed(res, allow) {
-  sendText(res, 405, "Method not allowed");
+function redirect(res, location) {
+  res.writeHead(303, { Location: location, "Cache-Control": "no-store", "Content-Length": 0 });
+  res.end();
 }
 
 // ------------------------------------------------------------- download
@@ -204,7 +253,7 @@ async function handleDownload(req, res) {
 
     const info = await describe();
     if (!info.present) {
-      return sendHtml(res, 404, "No archive has been uploaded to the server yet.");
+      return sendHtml(res, 404, "No archive is available on the server right now.");
     }
 
     const form = await readFormBody(req);
@@ -220,15 +269,11 @@ async function handleDownload(req, res) {
       }
     }
 
-    // 303 keeps the method change explicit and makes the browser perform a
-    // normal top-level navigation to the file. That is the pattern Chrome
-    // treats as a genuine download rather than a scripted one.
-    res.writeHead(303, {
-      Location: `/file/${signToken()}/${ZIP_NAME}`,
-      "Cache-Control": "no-store",
-      "Content-Length": 0
-    });
-    res.end();
+    // Release asset: hand off to githubusercontent so Chrome sees a host
+    // with real reputation instead of onrender.com.
+    if (info.mode === "release") return redirect(res, RELEASE_URL);
+
+    return redirect(res, `/file/${signToken()}/${ZIP_NAME}`);
   } catch (error) {
     console.error("Download error:", error);
     if (error.message === "Request too large") return sendHtml(res, 413, "Request too large.");
@@ -363,11 +408,16 @@ const server = http.createServer((req, res) => {
     try {
       listing = fs.readdirSync(__dirname);
     } catch {}
-    return sendJson(res, 200, { dirname: __dirname, zipPresent: fs.existsSync(ZIP_PATH), listing });
+    return sendJson(res, 200, {
+      dirname: __dirname,
+      releaseUrl: RELEASE_URL || null,
+      zipPresent: fs.existsSync(ZIP_PATH),
+      listing
+    });
   }
 
   if (p === "/info") {
-    if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
+    if (req.method !== "GET" && req.method !== "HEAD") return sendText(res, 405, "Method not allowed");
     describe()
       .then((info) => {
         if (req.method === "HEAD") {
@@ -381,20 +431,20 @@ const server = http.createServer((req, res) => {
   }
 
   if (p === "/download") {
-    if (req.method !== "POST") return methodNotAllowed(res, "POST");
+    if (req.method !== "POST") return sendText(res, 405, "Method not allowed");
     handleDownload(req, res);
     return;
   }
 
   const fileMatch = p.match(/^\/file\/([^/]+)\/build\.zip$/);
   if (fileMatch) {
-    if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
+    if (req.method !== "GET" && req.method !== "HEAD") return sendText(res, 405, "Method not allowed");
     serveZip(req, res, fileMatch[1]);
     return;
   }
 
   if (p === "/" || p === "/index.html") {
-    if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed(res, "GET, HEAD");
+    if (req.method !== "GET" && req.method !== "HEAD") return sendText(res, 405, "Method not allowed");
 
     fs.stat(HTML_PATH, (err, stats) => {
       if (err || !stats.isFile()) return sendText(res, 500, "Unable to load page");
@@ -424,11 +474,12 @@ const server = http.createServer((req, res) => {
 
 (function selfCheck() {
   console.log("dirname:", __dirname);
+  console.log(RELEASE_URL ? `MODE  release: ${RELEASE_URL}` : "MODE  local file");
 
   if (fs.existsSync(ZIP_PATH)) {
     console.log(`OK    zip: ${ZIP_PATH} (${fs.statSync(ZIP_PATH).size} bytes)`);
-  } else {
-    console.error(`MISS  zip: ${ZIP_PATH} — the page will show a warning banner`);
+  } else if (!RELEASE_URL) {
+    console.error(`MISS  zip: ${ZIP_PATH} — page will show a warning banner`);
   }
 
   if (!fs.existsSync(HTML_PATH)) console.error(`MISS  html: ${HTML_PATH}`);
